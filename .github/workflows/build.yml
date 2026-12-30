@@ -67,10 +67,12 @@ jobs:
 
       - name: Collect
         run: |
-          mkdir -p "package/Empyrean"
-          cp -r build/Empyrean_artefacts/Release/{VST3,CLAP,LV2,Standalone}/Empyrean* package/Empyrean/
+          mkdir -p package/Empyrean
+          cd build/Empyrean_artefacts/Release
+          if [ "$RUNNER_OS" = Windows ]; then app=Empyrean.exe; else app=Empyrean; fi
+          cp -r VST3/Empyrean.vst3 CLAP/Empyrean.clap LV2/Empyrean.lv2 "Standalone/$app" "$GITHUB_WORKSPACE/package/Empyrean/"
+          cd "$GITHUB_WORKSPACE"
           cp LICENSE package/Empyrean/LICENSE.txt
-          find package -name '*.exp' -delete -o -name '*.lib' -delete
           if [ "$RUNNER_OS" = Linux ]; then
             find package -type f \( -name '*.so' -o -name '*.clap' -o -name Empyrean \) -exec strip --strip-unneeded {} +
             tar -C package -czf Empyrean-Linux.tar.gz Empyrean
