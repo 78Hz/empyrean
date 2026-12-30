@@ -1,0 +1,85 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux,   os: ubuntu-22.04, options: "-G Ninja", pluginval: pluginval_Linux.zip }
+          - { name: Windows, os: windows-2022, options: "-A x64",   pluginval: pluginval_Windows.zip }
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build xvfb libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev libgl-dev libegl-dev
+
+      - name: Configure
+        run: cmake -B build ${{ matrix.options }} -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a"; fi
+          $run ctest --test-dir build -C Release --output-on-failure
+
+      - name: Validate VST3 and LV2
+        run: |
+          curl -sSfL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/${{ matrix.pluginval }}"
+          7z x -y -opluginval pluginval.zip > /dev/null
+          if [ "$RUNNER_OS" = Linux ]; then chmod +x pluginval/pluginval; run="xvfb-run -a"; fi
+          for plugin in VST3/Empyrean.vst3 LV2/Empyrean.lv2; do
+            $run pluginval/pluginval --strictness-level 10 --validate "$(pwd -W 2>/dev/null || pwd)/build/Empyrean_artefacts/Release/$plugin"
+          done
+
+      - name: Validate CLAP
+        run: |
+          cargo install --quiet --locked --git https://github.com/free-audio/clap-validator --rev 1ca4c22f3214089d8c422a8df096d977adfe7ce7
+          if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a"; fi
+          $run clap-validator validate --only-failed build/Empyrean_artefacts/Release/CLAP/Empyrean.clap
+
+      - name: Collect
+        run: |
+          mkdir -p "package/Empyrean"
+          cp -r build/Empyrean_artefacts/Release/{VST3,CLAP,LV2,Standalone}/Empyrean* package/Empyrean/
+          cp LICENSE package/Empyrean/LICENSE.txt
+          find package -name '*.exp' -delete -o -name '*.lib' -delete
+          if [ "$RUNNER_OS" = Linux ]; then
+            find package -type f \( -name '*.so' -o -name '*.clap' -o -name Empyrean \) -exec strip --strip-unneeded {} +
+            tar -C package -czf Empyrean-Linux.tar.gz Empyrean
+          else
+            (cd package && 7z a -tzip ../Empyrean-Windows.zip Empyrean > /dev/null)
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Empyrean-${{ matrix.name }}
+          path: Empyrean-${{ matrix.name }}.*
+          if-no-files-found: error
